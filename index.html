@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#172d25">
+  <meta name="description" content="ЗБР — подготовка к государственному экзамену по психологии.">
+  <title>ЗБР — Зона ближайшего развития</title>
+  <link rel="icon" href="assets/icon.png">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="stylesheet" href="style.css">
+  <script defer src="questions.js"></script>
+  <script defer src="app.js"></script>
+</head>
+<body>
+  <aside class="sidebar" id="sidebar">
+    <a class="brand" href="#home" aria-label="ЗБР — главная"><span class="brand-symbol">Ψ<span>.</span></span><span class="brand-name">ЗБР<span>психология / госы</span></span></a>
+    <nav id="navigation" aria-label="Главная навигация"></nav>
+    <div class="sidebar-footer">
+      <div class="sidebar-note"><span class="small-orbit">✳</span><p>Учись в своей<br>зоне развития.</p></div>
+      <span class="version">ЗБР / веб-прототип 0.1</span>
+    </div>
+  </aside>
+  <div class="shell">
+    <header class="topbar">
+      <a class="mobile-brand" href="#home"><span>Ψ.</span> ЗБР</a>
+      <div id="breadcrumbs" class="breadcrumbs">Моя зона</div>
+      <div class="top-actions"><button class="top-stat" id="top-streak" aria-label="Дни подряд">✳ <strong>0</strong><span> дней</span></button><button class="top-stat xp" id="top-xp" aria-label="Очки опыта">⚡ <strong>0</strong><span> XP</span></button><button class="avatar" id="settings-button" aria-label="Настройки">Я</button></div>
+    </header>
+    <main id="app" tabindex="-1"></main>
+  </div>
+  <nav class="mobile-nav" id="mobile-navigation" aria-label="Мобильная навигация"></nav>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <dialog id="modal"></dialog>
+</body>
+</html>
