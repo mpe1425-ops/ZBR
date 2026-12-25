@@ -61,3 +61,32 @@ BANK_MATCH_OK, and zero newly applied on repeat. On a stage with migration 0001
 already applied, expect 1/2 before and exactly one newly applied.
 The checker compares all rows, including private answer material without
 printing row values, and verifies the source revision/hash.
+
+## Phase 3: staging-only server practice API
+
+`0003_practice_attempts.sql` creates attempts, pinned question versions and
+individual answer history. Practice can select one section or all sections,
+with 1–15 questions, up to 24 hours to complete; the client supplies only the
+request UUID, section/count, ordinal and raw answer. The server controls
+selection, progress through the attempt, correctness and observed elapsed time.
+Duplicate creation with the same request UUID and duplicate identical answers
+are idempotent; another answer to a recorded ordinal is rejected.
+No XP, streak, ranking or legacy progress is changed.
+
+The separate `azs_attempts:app` is disabled unless AZS_PRACTICE_ENABLED=1 and
+the database is named azs_staging. It uses hashed legacy session tokens and
+does not serve legacy static files or /questions.js. Only practice mode exists.
+Answers/feedback are returned after submission; matching right-side options
+are shuffled once and persisted. This is not a competitive anti-cheating
+solution: the existing ZBR app still exposes answer keys, and practice feedback
+can reveal questions. The legacy frontend and production deployment are
+unchanged. Competitive question handling, rate limits, synchronization and
+server-defined XP must be specified separately.
+
+On a restored isolated database, use tools/verify_attempts_staging.sh. It
+runs all three migrations, verifies the shadow bank, starts an isolated
+practice API on loopback, runs real HTTP/session/answer tests with synthetic
+users, and removes only those synthetic users and their attempts. It compares
+the nine original tables by a digest before and after without printing data.
+The six answer types are covered in unit tests; the legacy course contains only
+single, multi and text at the time of this migration.

@@ -1,0 +1,324 @@
+"""Isolated staging-only practice API. No legacy routes or XP writes."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+import os
+import re
+import secrets
+from uuid import UUID, uuid4
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.responses import JSONResponse
+
+app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+MAX_TEXT = 500
+
+
+class InvalidAnswer(ValueError):
+    pass
+
+
+def normalized(value: str) -> str:
+    value = value.lower().strip().replace("ё", "е")
+    return re.sub(r"\s+", " ", re.sub(r"[.!?]+$", "", value))
+
+
+def text_ok(value):
+    return isinstance(value, str) and 0 < len(value) <= MAX_TEXT and bool(value.strip())
+
+
+def check_answer(kind: str, options: list, answer_key: list, supplied, match_options=None) -> bool:
+    """Validate shape first, then compare with the private, versioned key."""
+    if kind == "text":
+        if not text_ok(supplied):
+            raise InvalidAnswer("Expected a text answer")
+        return any(normalized(supplied) == normalized(v) for v in answer_key)
+    if kind in ("gap", "match"):
+        if (not isinstance(supplied, list) or len(supplied) != len(answer_key)
+                or not all(text_ok(v) for v in supplied)):
+            raise InvalidAnswer("Expected a complete list of text answers")
+        if kind == "match":
+            if len(set(supplied)) != len(supplied) or set(supplied) != set(match_options or []):
+                raise InvalidAnswer("Use every presented right-hand option exactly once")
+            return supplied == answer_key
+        return all(normalized(a) == normalized(b) for a, b in zip(supplied, answer_key))
+    if kind not in ("single", "multi", "odd"):
+        raise InvalidAnswer("Unsupported question type")
+    if (not isinstance(supplied, list) or not supplied or len(supplied) > len(options)
+            or not all(type(v) is int and 0 <= v < len(options) for v in supplied)
+            or len(set(supplied)) != len(supplied)):
+        raise InvalidAnswer("Expected unique option indexes")
+    if kind in ("single", "odd") and len(supplied) != 1:
+        raise InvalidAnswer("Choose one option")
+    return set(supplied) == set(answer_key)
+
+
+def shuffled_match_options(key: list) -> list:
+    ordered = list(key)
+    secrets.SystemRandom().shuffle(ordered)
+    return ordered
+
+
+@app.middleware("http")
+async def limits(request: Request, call_next):
+    if request.method == "POST":
+        size = request.headers.get("content-length", "")
+        if (not size.isdigit() or len(size) > 6 or int(size) > 32000
+                or "transfer-encoding" in request.headers):
+            return JSONResponse({"detail": "Invalid request size"}, status_code=413)
+    response = await call_next(request)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
+
+@contextmanager
+def db():
+    if os.environ.get("AZS_PRACTICE_ENABLED") != "1":
+        raise HTTPException(503, "Practice API is disabled")
+    dsn = os.environ.get("AZS_DATABASE_URL")
+    if not dsn:
+        raise HTTPException(503, "Staging database is not configured")
+    import psycopg
+    from psycopg.rows import dict_row
+    with psycopg.connect(dsn, connect_timeout=5, row_factory=dict_row) as conn:
+        with conn.transaction():
+            conn.execute("SET LOCAL lock_timeout = '5s'")
+            conn.execute("SET LOCAL statement_timeout = '30s'")
+            database = conn.execute("SELECT current_database() AS name").fetchone()["name"]
+            if database != "azs_staging":
+                raise HTTPException(503, "Practice API is staging-only")
+            yield conn
+
+
+def authenticate(conn, request):
+    header = request.headers.get("authorization", "")
+    match = re.fullmatch(r"Bearer ([A-Za-z0-9_-]{43})", header)
+    if not match:
+        raise HTTPException(401, "Session required")
+    hashed = hashlib.sha256(match[1].encode()).hexdigest()
+    row = conn.execute("""
+        SELECT s.login FROM zbr_web.sessions s
+        JOIN zbr_web.profiles p ON p.login=s.login
+        WHERE s.keyhash=%s AND s.expires>EXTRACT(EPOCH FROM CURRENT_TIMESTAMP)
+    """, (hashed,)).fetchone()
+    if not row:
+        raise HTTPException(401, "Session expired")
+    return row["login"]
+
+
+def lock_attempt(conn, login, attempt_id):
+    attempt = conn.execute("""
+        SELECT a.*, (expires_at<=CURRENT_TIMESTAMP) AS expired
+        FROM zbr_web.azs_quiz_attempts a
+        WHERE id=%s AND login=%s FOR UPDATE
+    """, (attempt_id, login)).fetchone()
+    if not attempt:
+        raise HTTPException(404, "Attempt not found")
+    return attempt
+
+
+def counts(conn, attempt_id):
+    row = conn.execute("""
+        SELECT count(*) AS answered, count(*) FILTER (WHERE is_correct) AS correct
+        FROM zbr_web.azs_answer_attempts WHERE attempt_id=%s
+    """, (attempt_id,)).fetchone()
+    return row["answered"], row["correct"]
+
+
+def attempt_status(attempt):
+    return "completed" if attempt["completed_at"] else "expired" if attempt["expired"] else "active"
+
+
+def public_view(conn, attempt):
+    attempt_id = attempt["id"]
+    answered, correct = counts(conn, attempt_id)
+    status = attempt_status(attempt)
+    payload = {
+        "attempt_id": str(attempt_id), "status": status, "mode": "practice",
+        "total": attempt["total_questions"], "answered": answered,
+        "correct_count": correct, "question": None,
+    }
+    if status != "active":
+        return payload
+    question = conn.execute("""
+        SELECT aq.ordinal, aq.question_id, aq.question_version, v.kind,
+               v.difficulty, v.question_text, v.options, v.topic, v.image,
+               v.pictures, aq.match_options
+        FROM zbr_web.azs_attempt_questions aq
+        JOIN zbr_web.azs_question_versions v ON
+            (v.question_id,v.version)=(aq.question_id,aq.question_version)
+        WHERE aq.attempt_id=%s AND aq.ordinal=%s
+    """, (attempt_id, answered + 1)).fetchone()
+    if not question:
+        raise HTTPException(409, "Attempt state is inconsistent")
+    conn.execute("""
+        UPDATE zbr_web.azs_attempt_questions
+        SET presented_at=COALESCE(presented_at,CURRENT_TIMESTAMP)
+        WHERE attempt_id=%s AND ordinal=%s
+    """, (attempt_id, question["ordinal"]))
+    payload["question"] = question
+    return payload
+
+
+def parse_create(data):
+    if set(data) - {"request_id", "count", "section_id"}:
+        raise HTTPException(400, "Unexpected fields")
+    try:
+        request_id = UUID(data["request_id"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise HTTPException(400, "request_id must be a UUID")
+    count = data.get("count", 10)
+    section = data.get("section_id")
+    if type(count) is not int or not 1 <= count <= 15:
+        raise HTTPException(400, "Count must be 1–15")
+    if section is not None and (not isinstance(section, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,60}", section)):
+        raise HTTPException(400, "Invalid section")
+    return request_id, count, section
+
+
+def matching_request(attempt, count, section):
+    if attempt["requested_count"] != count or attempt["section_id"] != section:
+        raise HTTPException(409, "request_id is already used with different parameters")
+
+
+@app.post("/api/azs/attempts")
+def create_attempt(request: Request, data: dict):
+    from psycopg.types.json import Jsonb
+    request_id, count, section = parse_create(data)
+    with db() as conn:
+        login = authenticate(conn, request)
+        existing = conn.execute("""
+            SELECT id FROM zbr_web.azs_quiz_attempts WHERE login=%s AND request_id=%s
+        """, (login, request_id)).fetchone()
+        if existing:
+            attempt = lock_attempt(conn, login, existing["id"])
+            matching_request(attempt, count, section)
+            return public_view(conn, attempt)
+
+        fresh = conn.execute("""
+            SELECT EXISTS(
+                SELECT 1 FROM zbr_web.zbr_course c CROSS JOIN zbr_web.azs_bank_state b
+                WHERE c.id=1 AND b.id=1 AND c.rev=b.source_course_revision
+                  AND encode(sha256(convert_to(c.content,'UTF8')),'hex')=b.source_sha256
+            ) AS fresh
+        """).fetchone()["fresh"]
+        if not fresh:
+            raise HTTPException(409, "Question bank snapshot is stale")
+        if section is not None and not conn.execute(
+            "SELECT 1 FROM zbr_web.azs_sections WHERE id=%s", (section,)
+        ).fetchone():
+            raise HTTPException(404, "Section not found")
+        selected = conn.execute("""
+            SELECT q.id, q.current_version, v.kind,
+                   CASE WHEN v.kind='match' THEN k.answer_key ELSE '[]'::jsonb END AS match_key
+            FROM zbr_web.azs_questions q
+            JOIN zbr_web.azs_question_versions v ON
+                (v.question_id,v.version)=(q.id,q.current_version)
+            JOIN zbr_web.azs_question_keys k ON
+                (k.question_id,k.version)=(q.id,q.current_version)
+            WHERE (%s::text IS NULL OR EXISTS (
+                SELECT 1 FROM zbr_web.azs_question_sections s WHERE s.question_id=q.id AND s.section_id=%s
+            ))
+            ORDER BY random() LIMIT %s
+        """, (section, section, count)).fetchall()
+        if not selected:
+            raise HTTPException(409, "No available questions")
+
+        attempt_id = uuid4()
+        inserted = conn.execute("""
+            INSERT INTO zbr_web.azs_quiz_attempts
+                (id,login,request_id,mode,section_id,requested_count,total_questions,expires_at)
+            VALUES (%s,%s,%s,'practice',%s,%s,%s,CURRENT_TIMESTAMP + interval '24 hours')
+            ON CONFLICT(login,request_id) DO NOTHING RETURNING id
+        """, (attempt_id, login, request_id, section, count, len(selected))).fetchone()
+        if not inserted:
+            existing = conn.execute("""
+                SELECT id FROM zbr_web.azs_quiz_attempts WHERE login=%s AND request_id=%s
+            """, (login, request_id)).fetchone()
+            attempt = lock_attempt(conn, login, existing["id"])
+            matching_request(attempt, count, section)
+            return public_view(conn, attempt)
+        for ordinal, question in enumerate(selected, 1):
+            match_options = shuffled_match_options(question["match_key"]) if question["kind"] == "match" else []
+            conn.execute("""
+                INSERT INTO zbr_web.azs_attempt_questions
+                    (attempt_id,ordinal,question_id,question_version,match_options)
+                VALUES (%s,%s,%s,%s,%s)
+            """, (attempt_id, ordinal, question["id"], question["current_version"], Jsonb(match_options)))
+        return public_view(conn, lock_attempt(conn, login, attempt_id))
+
+
+@app.get("/api/azs/attempts/{attempt_id}")
+def resume_attempt(attempt_id: UUID, request: Request):
+    with db() as conn:
+        return public_view(conn, lock_attempt(conn, authenticate(conn, request), attempt_id))
+
+
+@app.post("/api/azs/attempts/{attempt_id}/answers")
+def submit_answer(attempt_id: UUID, request: Request, data: dict):
+    from psycopg.types.json import Jsonb
+    if set(data) != {"ordinal", "answer"} or type(data["ordinal"]) is not int or not 1 <= data["ordinal"] <= 15:
+        raise HTTPException(400, "Expected ordinal and answer")
+    ordinal, supplied = data["ordinal"], data["answer"]
+    with db() as conn:
+        attempt = lock_attempt(conn, authenticate(conn, request), attempt_id)
+        question = conn.execute("""
+            SELECT aq.presented_at, aq.match_options, v.kind, v.options, k.answer_key, k.explanation
+            FROM zbr_web.azs_attempt_questions aq
+            JOIN zbr_web.azs_question_versions v ON
+                (v.question_id,v.version)=(aq.question_id,aq.question_version)
+            JOIN zbr_web.azs_question_keys k ON
+                (k.question_id,k.version)=(aq.question_id,aq.question_version)
+            WHERE aq.attempt_id=%s AND aq.ordinal=%s
+        """, (attempt_id, ordinal)).fetchone()
+        if not question:
+            raise HTTPException(400, "Invalid question ordinal")
+        old = conn.execute("""
+            SELECT submitted,is_correct,elapsed_ms FROM zbr_web.azs_answer_attempts
+            WHERE attempt_id=%s AND ordinal=%s
+        """, (attempt_id, ordinal)).fetchone()
+        if not old:
+            answered, _ = counts(conn, attempt_id)
+            if attempt_status(attempt) != "active" or ordinal != answered + 1 or not question["presented_at"]:
+                raise HTTPException(409, "Question is not currently answerable")
+        try:
+            correct = check_answer(question["kind"], question["options"], question["answer_key"], supplied, question["match_options"])
+        except InvalidAnswer as exc:
+            raise HTTPException(400, str(exc)) from exc
+
+        if old:
+            # JSON type-sensitive comparison: bool/int and incompatible shapes are rejected above.
+            if supplied != old["submitted"]:
+                raise HTTPException(409, "Answer already recorded")
+            correct = old["is_correct"]
+            elapsed_ms = old["elapsed_ms"]
+            replayed = True
+        else:
+            elapsed_ms = conn.execute("""
+                INSERT INTO zbr_web.azs_answer_attempts(attempt_id,ordinal,submitted,is_correct,elapsed_ms)
+                VALUES (%s,%s,%s,%s,GREATEST(0,FLOOR(EXTRACT(EPOCH FROM
+                      (CURRENT_TIMESTAMP - %s::timestamptz))*1000))::bigint)
+                RETURNING elapsed_ms
+            """, (attempt_id, ordinal, Jsonb(supplied), correct, question["presented_at"])).fetchone()["elapsed_ms"]
+            if ordinal == attempt["total_questions"]:
+                conn.execute("""
+                    UPDATE zbr_web.azs_quiz_attempts SET completed_at=CURRENT_TIMESTAMP WHERE id=%s
+                """, (attempt_id,))
+            replayed = False
+
+        answered, total_correct = counts(conn, attempt_id)
+        return {
+            "attempt_id": str(attempt_id), "ordinal": ordinal, "correct": correct,
+            "elapsed_ms": elapsed_ms, "answered": answered, "correct_count": total_correct,
+            "completed": answered == attempt["total_questions"], "replayed": replayed,
+            "correct_answer": question["answer_key"], "explanation": question["explanation"],
+        }
+
+
+@app.get("/health")
+def health():
+    with db() as conn:
+        conn.execute("SELECT 1 FROM zbr_web.azs_quiz_attempts LIMIT 1")
+    return {"practice_api": True, "environment": "staging"}

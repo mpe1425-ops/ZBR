@@ -8,3 +8,4 @@ web/tests
 !migrations
 !migrations/**
 !azs_bank_check.py
+!azs_attempts.py
