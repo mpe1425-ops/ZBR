@@ -4,3 +4,6 @@
 !server.py
 web/tests
 !seed.json
+!azs_migrate.py
+!migrations
+!migrations/**

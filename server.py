@@ -157,7 +157,7 @@ from fastapi.responses import Response
 import io, zipfile, openpyxl
 from PIL import Image
 owner=os.getenv("ZBR_OWNER_ID","")
-initial=dict(modules=json.loads(Path("seed.json").read_text()),brand=dict(color="#204638",title="Твоя зона развития",image=""),notice=dict(text="",start="",end=""))
+initial=dict(modules=json.loads(Path("seed.json").read_text(encoding="utf-8")),brand=dict(color="#204638",title="Твоя зона развития",image=""),notice=dict(text="",start="",end=""))
 with db() as q:
     q("CREATE TABLE IF NOT EXISTS zbr_course (id INTEGER PRIMARY KEY, rev INTEGER NOT NULL, content TEXT NOT NULL)")
     q("INSERT INTO zbr_course VALUES (1,0,?) ON CONFLICT DO NOTHING",json.dumps(initial,ensure_ascii=False))
@@ -407,7 +407,7 @@ def panel(op:str,r:Request,data:dict):
         except Exception:raise HTTPException(400,"Проверь формат данных или изображения")
 from datetime import datetime,timedelta,timezone
 import threading,urllib.request
-phrases=Path('web/phrases.txt').read_text().splitlines()
+phrases=Path('web/phrases.txt').read_text(encoding='utf-8').splitlines()
 with db() as q:
     q("CREATE TABLE IF NOT EXISTS buddies(login TEXT PRIMARY KEY, code TEXT UNIQUE, partner TEXT, since_day TEXT, opt INTEGER DEFAULT 0, zone INTEGER DEFAULT 720)")
     q("CREATE TABLE IF NOT EXISTS deliveries(login TEXT,day TEXT,slot TEXT,status TEXT,PRIMARY KEY(login,day,slot))")
