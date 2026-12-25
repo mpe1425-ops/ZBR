@@ -35,3 +35,29 @@ Python unit tests do not require a live database:
 
 PostgreSQL integration tests on the restored staging database are required
 before considering the migration ready.
+
+## Phase 2: shadow question bank
+
+`0002_question_bank.sql` creates six normalized tables and imports the current
+legacy course exactly once: sections, questions, public question versions,
+private keys/feedback/raw snapshots, section membership and source revision.
+Original course and profiles are not written. Question IDs and ordering are
+retained. Extra sections and the six supported types are retained; missing level
+defaults to 1, as in the original application.
+
+The old JSON course remains authoritative. Its admin editor does not yet update
+the shadow bank. Do not serve the new bank to players or treat the old answer
+route as secure before implementing the server-side attempt API and editor
+synchronization. Old course changes cause the read-only verification tool to
+report a stale snapshot rather than silently treating it as current.
+
+    python azs_migrate.py status
+    python azs_migrate.py apply --confirm-database azs_staging
+    python azs_bank_check.py
+    python azs_migrate.py apply --confirm-database azs_staging
+
+On an isolated restored baseline, expect 0/2 before, 2 applied on first apply,
+BANK_MATCH_OK, and zero newly applied on repeat. On a stage with migration 0001
+already applied, expect 1/2 before and exactly one newly applied.
+The checker compares all rows, including private answer material without
+printing row values, and verifies the source revision/hash.

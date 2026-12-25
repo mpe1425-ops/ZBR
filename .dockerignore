@@ -7,3 +7,4 @@ web/tests
 !azs_migrate.py
 !migrations
 !migrations/**
+!azs_bank_check.py
