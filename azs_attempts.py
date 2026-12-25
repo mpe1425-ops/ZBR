@@ -1,4 +1,4 @@
-"""Isolated staging-only practice API. No legacy routes or XP writes."""
+"""Isolated staging-only practice API with verified XP; no legacy progress writes."""
 from __future__ import annotations
 
 from contextlib import contextmanager
@@ -10,6 +10,8 @@ from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
+
+from azs_rewards import RewardError, attempt_xp, award_completed_attempt, verified_progress
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 MAX_TEXT = 500
@@ -135,10 +137,14 @@ def public_view(conn, attempt):
     attempt_id = attempt["id"]
     answered, correct = counts(conn, attempt_id)
     status = attempt_status(attempt)
+    try:
+        earned_xp = attempt_xp(conn, attempt_id, status == "completed")
+    except RewardError as exc:
+        raise HTTPException(409, str(exc)) from exc
     payload = {
         "attempt_id": str(attempt_id), "status": status, "mode": "practice",
         "total": attempt["total_questions"], "answered": answered,
-        "correct_count": correct, "question": None,
+        "correct_count": correct, "attempt_xp": earned_xp, "question": None,
     }
     if status != "active":
         return payload
@@ -309,16 +315,31 @@ def submit_answer(attempt_id: UUID, request: Request, data: dict):
             replayed = False
 
         answered, total_correct = counts(conn, attempt_id)
+        completed = answered == attempt["total_questions"]
+        earned_xp, awarded_now = 0, False
+        if completed:
+            try:
+                earned_xp, awarded_now = award_completed_attempt(conn, attempt_id)
+            except RewardError as exc:
+                raise HTTPException(409, str(exc)) from exc
         return {
             "attempt_id": str(attempt_id), "ordinal": ordinal, "correct": correct,
             "elapsed_ms": elapsed_ms, "answered": answered, "correct_count": total_correct,
-            "completed": answered == attempt["total_questions"], "replayed": replayed,
+            "completed": completed, "replayed": replayed,
+            "attempt_xp": earned_xp, "awarded_now": awarded_now,
             "correct_answer": question["answer_key"], "explanation": question["explanation"],
         }
+
+
+@app.get("/api/azs/progress")
+def progress(request: Request):
+    with db() as conn:
+        login = authenticate(conn, request)
+        return verified_progress(conn, login)
 
 
 @app.get("/health")
 def health():
     with db() as conn:
-        conn.execute("SELECT 1 FROM zbr_web.azs_quiz_attempts LIMIT 1")
+        conn.execute("SELECT 1 FROM zbr_web.azs_xp_awards LIMIT 1")
     return {"practice_api": True, "environment": "staging"}

@@ -90,3 +90,25 @@ users, and removes only those synthetic users and their attempts. It compares
 the nine original tables by a digest before and after without printing data.
 The six answer types are covered in unit tests; the legacy course contains only
 single, multi and text at the time of this migration.
+
+## Phase 4: verified XP
+
+`0004_verified_xp.sql` creates a ledger with a unique row per completed
+attempt. The legacy ZBR formula is retained: XP = 10 * correct answers + 5.
+The migration backfills any already completed server attempts from their
+individual answers; it does not trust or modify legacy profile JSON.
+
+The final answer and its XP award are recorded in the same transaction, with
+the attempt row locked and a unique primary key on the ledger. Repeated
+identical requests cannot add a second award. `GET /api/azs/progress` returns
+only verified XP and counts from completed attempts; historical legacy XP is
+preserved in its original field but excluded from this total. Automatic
+merging of legacy XP, streaks, coins, medals and rankings is not implemented.
+
+Use `tools/verify_rewards_staging.sh` to test an isolated PostgreSQL upgrade
+from version 3 to 4, including backfilling an already completed synthetic
+attempt, simultaneous replay of its final answer, checking the verified XP
+balance, and ensuring all original tables are unchanged. The separate practice
+API remains disabled by default and staging-only. Existing practice feedback
+and legacy answer exposure mean that these verified XP figures are not yet
+appropriate for competitive rankings.
