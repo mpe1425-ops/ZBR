@@ -1,0 +1,6 @@
+*
+!web
+!web/**
+!server.py
+web/tests
+!seed.json

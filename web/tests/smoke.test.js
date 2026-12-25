@@ -27,3 +27,34 @@ assert.equal(run("completeCount()"),2);assert.equal(run("state.correct"),6);
 for(const page of ["home","modules","review","stats","settings"])assert.equal(run("typeof "+page+"()"),"string");
 assert.equal(run("normalized(' ЭРИКСОН. ')"),"эриксон");
 console.log("PASS: 12 modules, 36 questions, all 3 answer types, XP, persistence, error review, streak, exam, page rendering.");
+if(process.env.ZBR_LOCAL_TEST){
+ Object.assign(ctx,{sessionStorage:{getItem(){},setItem(){}},AbortSignal,FormData:class{*[Symbol.iterator](){yield* [['login','student'],['password','testing-only-123']] }},fetch:(u,opts)=>fetch('http://127.0.0.1:8182'+u,opts)})
+ ctx.window.window=ctx.window
+ run("location.hash='#settings'")
+ run(fs.readFileSync(path.join(root,'account.js'),'utf8'))
+ ;(async()=>{
+ await nodes.get('#auth').onsubmit({target:{querySelectorAll:()=>[]},submitter:{value:'register'},preventDefault(){}})
+ assert.match(nodes.get('#account').innerHTML,/student/)
+ run("state.xp=123; save()")
+ for(let i=0;i<60&&nodes.get('#sync').textContent!=='Сохранено';i++)await new Promise(r=>setTimeout(r,50))
+ assert.equal(nodes.get('#sync').textContent,'Сохранено')
+ const r=await ctx.fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({login:'student',password:'testing-only-123'})})
+ assert.equal((await r.json()).state.xp,123)
+ console.log('UI + API OK')
+ })()
+}
+for(const [type,options,answer] of [['match',['a','b'],['X','Y']],['gap',[],['X','Y']],['odd',['a','b','c'],[2]]]){
+ const x={type,options,answer,id:type,question:'___ и ___',explanation:''}
+ run('startSession("Test",['+JSON.stringify(x)+'],"review")')
+ assert.equal(run('complete(session.questions[0])'),false)
+ assert.ok(run('quiz()').includes(type==='odd'?'Убери лишнее':'data-piece'))
+ assert.equal(run('session.selected=["wrong","wrong"];answerCorrect(session.questions[0])'),false)
+ run('session.selected='+JSON.stringify(answer)+';checkAnswer()')
+ assert.equal(run('session.results[0].correct'),true)
+}
+console.log('Interactive types OK')
+run('ZBR_MODULES[1].questions.push(ZBR_MODULES[0].questions[0])')
+assert.equal(run('mixBank(ZBR_MODULES.map(m=>m.id)).length'),36)
+assert.equal(run('mixBank([ZBR_MODULES[1].id]).length'),4)
+assert.equal(run('badges().split(/<progress /).length-1'),20)
+console.log('Mixed bank and medals OK')

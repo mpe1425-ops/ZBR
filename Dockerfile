@@ -1,0 +1,7 @@
+FROM python:3.12-slim
+WORKDIR /app
+RUN pip install openpyxl lxml defusedxml Pillow --no-cache-dir 'cryptography>=44' 'fastapi>=0.115,<1' 'uvicorn>=0.34,<1' 'psycopg[binary]>=3.2,<4'
+COPY web/ ./web/
+COPY server.py seed.json ./
+USER 10001:10001
+CMD ["python","-B","-m","uvicorn","server:app","--host","0.0.0.0","--port","8000"]
