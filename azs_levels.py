@@ -111,7 +111,13 @@ def select_questions(conn, sections: list[str], login: str) -> list[dict]:
             ORDER BY CASE WHEN history.missed THEN 0 WHEN history.last_seen IS NULL THEN 1 ELSE 2 END,
                      history.last_seen ASC NULLS FIRST, random() LIMIT %s
         """, (login, difficulty, sections, sections, needed)).fetchall())
-    return finalize_selection(picked)
+    mixed = finalize_selection(picked)
+    # A gentle ramp for beginners, interleaved questions for experienced learners.
+    previous = conn.execute("""SELECT count(*) AS n FROM zbr_web.azs_level_attempts l
+        JOIN zbr_web.azs_xp_awards x ON x.attempt_id=l.attempt_id WHERE l.login=%s""",(login,)).fetchone()
+    if previous["n"] < 3:
+        mixed.sort(key=lambda q:q["difficulty"])
+    return mixed
 
 
 def map_rows(conn, login):

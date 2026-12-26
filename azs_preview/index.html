@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AZS — Карта развития</title>
+  <link rel="manifest" href="/azs-preview/manifest.webmanifest"><meta name="theme-color" content="#08162c"><title>AZS — Карта развития</title>
   <link rel="stylesheet" href="/azs-preview/style.css">
   <script src="/azs-preview/app.js" defer></script>
 </head>
@@ -15,18 +15,108 @@
   </header>
   <main id="main">
     <section id="login-view" class="login card">
-      <p class="eyebrow">Тестовый вход</p><h1>Твой путь развития</h1>
+      <p class="eyebrow">Тестовый вход</p><h1>Карта развития</h1>
       <p class="muted">Введи временный ключ тестового пользователя из терминала. Рабочий аккаунт здесь не используется.</p>
       <form id="login-form"><label for="token">Ключ тестовой сессии</label><input id="token" type="password" autocomplete="off" required maxlength="43" pattern="[A-Za-z0-9_\-]{43}"><button class="primary" type="submit">Открыть карту</button></form>
     </section>
     <section id="map-view" hidden>
-      <div class="hero"><div><p class="eyebrow">Карта развития</p><h1>Каждый ответ — шаг вперёд</h1><p class="muted">Освой все 15 вопросов уровня. Ошибки — часть обучения.</p></div><div class="hero-symbol" aria-hidden="true"><i></i><i></i><i></i><b>↑</b></div></div>
+      <div class="neuro">
+        <div class="scene"><canvas role="img" id="neural"></canvas><div id="lens"><button id="turn" aria-label="Повернуть сеть">↻</button><button id="out" aria-label="Отдалить">−</button><button id="in" aria-label="Приблизить">+</button><button id="reset-camera">Сброс</button></div><button id="motion" class="quiet"></button></div>
+        <div class="growth">
+          <p id="series-mode" class="eyebrow"></p><h1 id="series"></h1>
+          <p id="daily"></p>
+          <div id="meter" aria-hidden="true"></div>
+          <strong id="remaining"></strong><p id="milestone"></p><p id="nodes"></p>
+          <details id="evolution"><summary>Посмотреть рост сети</summary>
+          <label>Дни занятий · от 0 до 1095<input id="simulate" type="range" min="0" max="1095" step="1"></label>
+          <div id="jumps"><button type="button" data-jump="-1">− день</button><button type="button" data-jump="+1">+ день</button><button type="button" data-jump="1">Старт</button><button type="button" data-jump="7">Неделя</button><button type="button" data-jump="30">Месяц</button><button type="button" data-jump="365">Год</button><button type="button" data-jump="730">2 года</button><button type="button" data-jump="1095">3 года</button></div>
+          <small>Закрой панель, чтобы вернуться к своей сети.</small></details>
+        </div>
+      </div>
       <div id="stats" class="stats" aria-label="Твой прогресс"></div>
       <div id="bank-notice" class="bank-notice" hidden></div>
-      <button id="history-open" class="secondary">Прогресс и разбор ошибок</button>
-      <button id="bank-open" class="secondary" hidden>Банк вопросов</button>
+      <nav class="learning-nav" aria-label="Разделы AZS">
+        <button class="secondary" id="short-study">Практика · 5 вопросов</button>
+        <button id="profile-open" class="secondary">Личный кабинет</button>
+        <button id="review-open" class="secondary">Работа над ошибками</button>
+        <button id="teaching-open" class="secondary" hidden>Панель преподавателя</button>
+        <button id="bank-open" class="secondary" hidden>Банк вопросов</button>
+      </nav>
+      <div class="studio">
+        <article class="guide">
+          <div class="bust" id="bust" role="img"></div>
+          <div class="insight" aria-live="polite">
+            <small class="eyebrow" id="branch"></small>
+            <h2 id="scientist"></h2>
+            <p id="idea"></p>
+            <strong id="challenge"></strong>
+          </div>
+          <div id="gallery" aria-label="Коллекция психологов"></div>
+        </article>
+        <article class="rhythm">
+          <div class="months"><button id="prev-month" aria-label="Предыдущий месяц">‹</button><strong id="month"></strong><button id="next-month" aria-label="Следующий месяц">›</button></div>
+          <div id="calendar"></div>
+          <p id="target"></p><small>Оранжевый день — завершено занятие · UTC</small>
+        </article>
+      </div>
+      <details class="trophy"><summary id="trophy-title">Достижения</summary><div id="ribbons"></div>
+        <p>Один активный день добавляет синапс. После перерыва накопленная сеть сохраняется.</p>
+        <label>Ежедневное напоминание по местному времени<input type="time" value="19:00" id="reminder"></label>
+        <button class="secondary" id="ics">Скачать для календаря</button>
+        <small>Импортируй файл .ics в свой календарь. Для отключения удали серию событий.</small>
+      </details>
+      <div id="my-tasks"></div>
       <div class="map-heading"><h2>Путь обучения</h2><p id="map-count" class="muted"></p></div>
       <div id="levels" class="path" aria-label="Уровни"></div>
+    </section>
+    <section id="profile-view" class="card" hidden>
+      <button id="profile-back" class="quiet">← Карта</button>
+      <h1>Личный кабинет</h1>
+      <p id="profile-name" class="muted"></p><div id="profile-stats" class="stats"></div>
+      <p id="profile-groups"></p>
+      <div class="learning-nav"><button id="profile-review" class="primary">Работа над ошибками</button><button id="history-open" class="secondary">История уровней</button></div>
+      <h2>Активность за 14 дней</h2><p class="muted">XP по завершённым заданиям · дни по UTC</p>
+      <div id="activity-chart" class="activity-chart"></div>
+      <h2>Точность по разделам</h2><p class="muted">Правильные ответы с первой попытки, только завершённые задания.</p>
+      <div id="section-stats"></div>
+      <h2>Достижения</h2><div id="profile-achievements"></div>
+    </section>
+    <section id="review-view" class="card" hidden>
+      <button id="review-back" class="quiet">← Карта</button><h1>Работа над ошибками</h1>
+      <p class="muted">Повтори вопросы из завершённых заданий. Правильный ответ убирает вопрос из очереди. XP повторно не начисляется.</p>
+      <div id="review-list" class="review-list"></div>
+    </section>
+    <section id="review-question-view" class="card quiz" hidden>
+      <button id="review-question-back" class="quiet">← К ошибкам</button>
+      <p class="eyebrow">Повторение</p><h1 id="review-question" tabindex="-1"></h1>
+      <form id="review-form"><fieldset id="review-fields-wrap"><legend id="review-instruction"></legend><div id="review-fields" class="review-fields"></div></fieldset><button type="submit" class="primary" id="review-check">Проверить ответ</button></form>
+      <div id="review-feedback" class="feedback" role="status" hidden></div>
+      <button id="review-continue" class="primary" hidden>К списку ошибок</button>
+    </section>
+    <section id="teaching-view" class="card" hidden>
+      <div class="quiz-top"><button class="quiet" id="teaching-back">← Карта</button><button class="quiet" id="teaching-refresh">Обновить</button></div>
+      <h1>Панель преподавателя</h1>
+      <label class="field">Учебная группа<select id="teaching-group"></select></label>
+      <div id="teaching-content"></div>
+      <div id="manage-panel" hidden>
+        <h2>Управление группами и пользователями</h2>
+        <details class="management"><summary>Создать или изменить группу</summary>
+          <div class="edit-grid"><label>Название<input id="group-title" maxlength="100"></label>
+          <label>Преподаватель<select id="group-teacher"></select></label>
+          <label class="check-line"><input id="group-active" type="checkbox" checked> Активная группа</label>
+          <button id="group-save" class="primary">Сохранить группу</button><button id="group-new" class="secondary">Новая группа</button></div>
+        </details>
+        <details class="management"><summary>Назначить участника</summary><div class="edit-grid">
+          <label>Существующий аккаунт<select id="member-account"></select></label>
+          <button id="member-add" class="primary">Добавить в выбранную группу</button><button id="member-remove" class="secondary">Убрать из выбранной группы</button>
+        </div></details>
+        <details class="management"><summary>Права доступа</summary><div class="edit-grid">
+          <label>Аккаунт<select id="role-account"></select></label>
+          <label>Роль<select id="role-value"><option value="student">Учащийся</option><option value="teacher">Преподаватель</option><option value="editor">Редактор</option></select></label>
+          <button id="role-save" class="primary">Сохранить роль</button><p class="muted">Роли администраторов здесь не изменяются.</p>
+        </div></details>
+        <p id="manage-status" role="status"></p>
+      </div>
     </section>
     <section id="history-view" hidden class="card"><button id="history-back" class="quiet">← Карта</button><h1>Мой прогресс</h1><div id="history-list"></div></section>
     <section id="admin-view" hidden class="card bank-admin">
@@ -69,7 +159,7 @@
       <button id="next" class="primary" hidden>Продолжить</button>
       <button id="retry" class="secondary" hidden>Повторить запрос</button>
     </section>
-    <section id="done-view" class="card done" hidden><span class="completion-mark" aria-hidden="true">✓</span><h1>Уровень освоен!</h1><p class="score">15 / 15</p><p id="earned" class="earned"></p><p>Следующий доступный уровень появится на карте.</p><button id="done-back" class="primary">На карту</button></section>
+    <section id="done-view" class="card done" hidden><span class="completion-mark" aria-hidden="true">✓</span><h1 id="done-title">Уровень освоен!</h1><p class="score" id="score-text">15 / 15</p><p id="earned" class="earned"></p><p id="done-note">Следующий доступный уровень появится на карте.</p><button id="done-back" class="primary">На карту</button></section>
     <p id="error" class="error" role="alert" hidden></p>
   </main>
 </body>

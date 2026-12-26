@@ -238,3 +238,22 @@ on their last encounter are prioritized, then unseen items, then older successes
 The editor supports text-based questions. Import accepts the simple Word/Excel
 option-table layout with preview and duplicate skipping. Uploaded content and
 progress live only in the temporary preview. Never use it to enter a real course.
+
+## Learning bundle 11–15 (staging only)
+
+0009 adds completed/verified response analytics, using the level retry history
+instead of counting both canonical and repeated answers. 0010 adds a private
+version-pinned review queue and idempotent review answers; these never produce
+XP or unlock levels. 0011 adds groups of existing accounts and supports
+assigned-teacher read-only analytics. Only admins manage existing account roles
+(student, teacher, editor) and groups; they cannot modify an administrator's
+role. No passwords, real accounts, Telegram data or legacy progress are copied
+to the preview. An assigned teacher can see only their active groups. Analytics
+use UTC and first-submission accuracy, with no percentage for empty history.
+
+Run the new isolated preview using the bundle installer. It restores only a
+schema, creates synthetic admin/teacher/student accounts, applies all eleven
+migrations, verifies idempotence, runs bank and new learning database checks
+with rollback, and tests the actual HTTP role boundaries. Three temporary
+session keys are printed only in the tmux terminal. Keep the keys private.
+The installer does not change the production container, database, or domain.

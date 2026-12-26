@@ -291,6 +291,7 @@ def levels(request: Request):
             "bank_available": counts_by_difficulty, "bank_fresh": fresh,
             "content_ready": ready, "levels": level_statuses(map_rows(conn, login), ready),
             "can_manage_bank": require_editor(conn,login),
+            "can_teach": learning_role(conn,login) in ("admin","teacher"),
         }
 
 
@@ -560,7 +561,7 @@ def health():
 
 
 # Explicit allowlist: never mount the legacy web tree or its answer keys here.
-PREVIEW_FILES = {"index.html": "text/html", "style.css": "text/css", "app.js": "application/javascript"}
+PREVIEW_FILES = {"manifest.webmanifest":"application/manifest+json","icon.png":"image/png","mentors.png":"image/png","vygotsky.webp":"image/webp", "index.html": "text/html", "style.css": "text/css", "app.js": "application/javascript"}
 
 def preview_file(name: str):
     if os.environ.get("AZS_PREVIEW_ENABLED") != "1" or os.environ.get("AZS_PRACTICE_ENABLED") != "1":
@@ -569,7 +570,7 @@ def preview_file(name: str):
         raise HTTPException(404, "Not found")
     return FileResponse(Path(__file__).resolve().parent / "azs_preview" / name,
         media_type=PREVIEW_FILES[name], headers={
-            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self'; manifest-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
             "Referrer-Policy": "no-referrer",
         })
 
@@ -668,3 +669,8 @@ def learner_history(request: Request):
             ORDER BY count(*) DESC,max(r.answered_at) DESC LIMIT 20
         """,(login,)).fetchall()
         return {"levels":rows,"review":review}
+
+
+# Additional learner and teacher routes reuse the existing staging-only DB guard.
+from azs_learning import router as learning_router, role_of as learning_role
+app.include_router(learning_router)

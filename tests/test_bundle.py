@@ -66,7 +66,7 @@ class BundleTests(unittest.TestCase):
         self.assertTrue(executable.startswith("SET CONSTRAINTS ALL IMMEDIATE;"))
 
     def test_1000(self):
-        self.assertEqual(load_migrations()[-1].version,8)
+        self.assertEqual(load_migrations()[-1].version,12)
         rows=[dict(level_number=n,title=str(n),enabled=True,attempt_id=None,passed=n<1000) for n in range(1,1001)]
         self.assertTrue(level_statuses(rows,True)[-1]["can_start"])
         rows[9]["passed"]=False
