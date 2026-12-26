@@ -170,3 +170,32 @@ then adds five artificial shadow-bank questions to the isolated database
 fixtures and synthetic users, and checks that legacy data and the normalized
 bank are unchanged. Real curriculum content and editor synchronization remain
 necessary before using the map with players.
+
+## Phase 7: private browser preview of mastery levels
+
+The standalone `azs_attempts:app` serves exactly three preview assets under
+`/azs-preview/` only when both `AZS_PREVIEW_ENABLED=1` and
+`AZS_PRACTICE_ENABLED=1`. The original `server:app` and legacy web frontend are
+unchanged. No migration is added. The preview uses the existing levels,
+attempts, answers and progress endpoints; it does not calculate its own XP,
+change the map locally, or receive answer keys before a successful answer.
+The six question types are supported as text controls; question illustrations
+and the final product branding are deferred. A lost answer response can be
+retried with the identical submission ID and payload until resolved. A fresh
+page requires re-entering the temporary key; it is not saved in browser storage.
+
+`tools/run_preview_staging.sh` is intended for the dedicated VPS directory
+`~/azs-phase7-preview-code`. It restores the schema only (no real learners,
+questions, sessions, images or Telegram data), inserts a fully synthetic
+15-question course and one temporary learner, then applies migrations 1–6.
+No database or HTTP port is published. The script prints a private SSH tunnel
+command and an expiring test key. Keep it running while testing and stop it
+with Ctrl+C to remove the disposable containers and internal network. All
+preview progress is disposable. Do not send the key in screenshots or use a
+production session. If the private tunnel cannot connect, stop and investigate;
+do not publish the preview to the Internet.
+
+`python -m unittest discover -s tests -p 'test_*.py' -v` checks the asset
+allowlist and the synthetic course. `tools/test_preview_browser.py` is an
+optional Playwright browser regression with intercepted API responses. The
+manual preview run verifies the actual API and PostgreSQL over the SSH tunnel.

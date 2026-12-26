@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from pathlib import Path
 import hashlib
 import os
 import re
@@ -9,7 +10,7 @@ import secrets
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, FileResponse
 
 from azs_rewards import RewardError, attempt_xp, award_completed_attempt, verified_progress
 from azs_achievements import achievement_progress
@@ -550,3 +551,26 @@ def health():
     with db() as conn:
         conn.execute("SELECT 1 FROM zbr_web.azs_xp_awards LIMIT 1")
     return {"practice_api": True, "environment": "staging"}
+
+
+# Explicit allowlist: never mount the legacy web tree or its answer keys here.
+PREVIEW_FILES = {"index.html": "text/html", "style.css": "text/css", "app.js": "application/javascript"}
+
+def preview_file(name: str):
+    if os.environ.get("AZS_PREVIEW_ENABLED") != "1" or os.environ.get("AZS_PRACTICE_ENABLED") != "1":
+        raise HTTPException(404, "Preview is disabled")
+    if name not in PREVIEW_FILES:
+        raise HTTPException(404, "Not found")
+    return FileResponse(Path(__file__).resolve().parent / "azs_preview" / name,
+        media_type=PREVIEW_FILES[name], headers={
+            "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+            "Referrer-Policy": "no-referrer",
+        })
+
+@app.get("/azs-preview/")
+def preview_page():
+    return preview_file("index.html")
+
+@app.get("/azs-preview/{name}")
+def preview_asset(name: str):
+    return preview_file(name)

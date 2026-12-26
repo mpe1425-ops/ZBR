@@ -12,3 +12,5 @@ web/tests
 !azs_rewards.py
 !azs_achievements.py
 !azs_levels.py
+!azs_preview
+!azs_preview/**

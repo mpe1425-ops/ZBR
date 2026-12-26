@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AZS — Карта развития</title>
+  <link rel="stylesheet" href="/azs-preview/style.css">
+  <script src="/azs-preview/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <a class="brand" href="/azs-preview/" aria-label="AZS, карта развития"><span class="brand-mark">A</span><span>AZS <small>Зона развития</small></span></a>
+    <span class="preview-tag">Тестовый контур</span>
+    <button id="logout" class="quiet" hidden>Выйти</button>
+  </header>
+  <main id="main">
+    <section id="login-view" class="login card">
+      <p class="eyebrow">Тестовый вход</p><h1>Твой путь развития</h1>
+      <p class="muted">Введи временный ключ тестового пользователя из терминала. Рабочий аккаунт здесь не используется.</p>
+      <form id="login-form"><label for="token">Ключ тестовой сессии</label><input id="token" type="password" autocomplete="off" required maxlength="43" pattern="[A-Za-z0-9_\-]{43}"><button class="primary" type="submit">Открыть карту</button></form>
+    </section>
+    <section id="map-view" hidden>
+      <div class="hero"><div><p class="eyebrow">Карта развития</p><h1>Каждый ответ — шаг вперёд</h1><p class="muted">Освой все 15 вопросов уровня. Ошибки — часть обучения.</p></div><div class="hero-symbol" aria-hidden="true"><i></i><i></i><i></i><b>↑</b></div></div>
+      <div id="stats" class="stats" aria-label="Твой прогресс"></div>
+      <div id="bank-notice" class="bank-notice" hidden></div>
+      <div class="map-heading"><h2>Путь обучения</h2><p id="map-count" class="muted"></p></div>
+      <div id="levels" class="path" aria-label="Уровни"></div>
+    </section>
+    <section id="quiz-view" hidden class="quiz card">
+      <div class="quiz-top"><button class="quiet" id="back">← Карта</button><span id="level-label" class="eyebrow"></span></div>
+      <div class="progress-line"><div id="progress" role="progressbar" aria-label="Освоено вопросов" aria-valuemin="0" aria-valuemax="15" aria-valuenow="0"><div id="progress-fill"></div></div><strong id="progress-label"></strong></div>
+      <p id="attempt-label" class="muted"></p>
+      <p id="difficulty" class="difficulty"></p>
+      <h1 id="question" tabindex="-1"></h1>
+      <form id="answer-form"><fieldset id="answers"><legend id="answer-instruction"></legend><div id="answer-fields"></div></fieldset><button type="submit" id="check" class="primary">Проверить ответ</button></form>
+      <div id="feedback" class="feedback" role="status" hidden></div>
+      <button id="next" class="primary" hidden>Продолжить</button>
+      <button id="retry" class="secondary" hidden>Повторить запрос</button>
+    </section>
+    <section id="done-view" class="card done" hidden><span class="completion-mark" aria-hidden="true">✓</span><h1>Уровень освоен!</h1><p class="score">15 / 15</p><p id="earned" class="earned"></p><p>Следующий доступный уровень появится на карте.</p><button id="done-back" class="primary">На карту</button></section>
+    <p id="error" class="error" role="alert" hidden></p>
+  </main>
+</body>
+</html>
