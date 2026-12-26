@@ -1,5 +1,6 @@
 """Integration test against a disposable restored staging database; never production."""
 from concurrent.futures import ThreadPoolExecutor
+from datetime import timedelta
 import hashlib
 import json
 import os
@@ -16,6 +17,7 @@ from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 
 from azs_attempts import normalized
+from azs_rewards import award_completed_attempt
 
 DSN = os.environ["AZS_DATABASE_URL"]
 URL = "http://127.0.0.1:18080"
@@ -95,6 +97,59 @@ def public_question(view):
     return q
 
 
+def xp_metrics(view):
+    return {key: view[key] for key in ("verified_xp","completed_attempts","answered_questions","correct_answers")}
+
+
+def earned_medals(view):
+    return {item["id"] for item in view["medals"]["items"] if item["earned"]}
+
+
+def seed_achievement_history(login):
+    # Synthetic completed and partial attempts in the isolated database.
+    with psycopg.connect(DSN, row_factory=dict_row) as conn:
+        require_stage(conn)
+        now = conn.execute("SELECT CURRENT_TIMESTAMP AS now").fetchone()["now"]
+        questions = conn.execute("""
+            SELECT q.id, q.current_version, k.answer_key, v.kind, v.options
+            FROM zbr_web.azs_questions q
+            JOIN zbr_web.azs_question_versions v ON
+                (v.question_id,v.version)=(q.id,q.current_version)
+            JOIN zbr_web.azs_question_keys k ON
+                (k.question_id,k.version)=(q.id,q.current_version)
+            WHERE v.kind='single' ORDER BY q.id LIMIT 2
+        """).fetchall()
+        assert len(questions) == 2
+
+        for offset, correctness in ((4,[True,True]),(3,[True,True]),(2,[True,True]),(0,[False,True]),(None,[True])):
+            completed = now-timedelta(days=offset) if offset is not None else None
+            timestamp = completed or now
+            created = timestamp-timedelta(minutes=5)
+            attempt_id = uuid4()
+            conn.execute("""
+                INSERT INTO zbr_web.azs_quiz_attempts
+                    (id,login,request_id,mode,requested_count,total_questions,created_at,expires_at,completed_at)
+                VALUES (%s,%s,%s,'practice',2,2,%s,%s,%s)
+            """, (attempt_id,login,uuid4(),created,timestamp+timedelta(hours=1),completed))
+            for ordinal,q in enumerate(questions,1):
+                conn.execute("""
+                    INSERT INTO zbr_web.azs_attempt_questions
+                        (attempt_id,ordinal,question_id,question_version,presented_at)
+                    VALUES (%s,%s,%s,%s,%s)
+                """, (attempt_id,ordinal,q["id"],q["current_version"],
+                      created if ordinal <= len(correctness) else None))
+                if ordinal <= len(correctness):
+                    right = correctness[ordinal-1]
+                    answer = q["answer_key"] if right else wrong_answer(q)
+                    conn.execute("""
+                        INSERT INTO zbr_web.azs_answer_attempts
+                            (attempt_id,ordinal,submitted,is_correct,elapsed_ms,answered_at)
+                        VALUES (%s,%s,%s,%s,1000,%s)
+                    """, (attempt_id,ordinal,Jsonb(answer),right,timestamp))
+            if completed:
+                award_completed_attempt(conn, attempt_id)
+
+
 def main():
     users = []
     process = None
@@ -125,8 +180,8 @@ def main():
         request("/questions.js", expected=404)
         request("/api/azs/progress", expected=401)
         zero_progress = {"verified_xp":0,"completed_attempts":0,"answered_questions":0,"correct_answers":0}
-        assert request("/api/azs/progress", token) == zero_progress
-        assert request("/api/azs/progress", other) == zero_progress
+        assert xp_metrics(request("/api/azs/progress", token)) == zero_progress
+        assert xp_metrics(request("/api/azs/progress", other)) == zero_progress
         body = {"request_id": str(uuid4()), "count": 3}
         request("/api/azs/attempts", body=body, expected=401)
         view = request("/api/azs/attempts", token, body)
@@ -151,7 +206,7 @@ def main():
         first_result = request(path + "/answers", token, ans1)
         assert first_result["correct"] and not first_result["replayed"] and first_result["answered"] == 1
         assert first_result["attempt_xp"] == 0 and not first_result["awarded_now"]
-        assert request("/api/azs/progress", token) == zero_progress
+        assert xp_metrics(request("/api/azs/progress", token)) == zero_progress
         request(path + "/answers", token, {**ans1, "xp":999999}, expected=400)
         retransmit = request(path + "/answers", token, ans1)
         assert retransmit["replayed"] and retransmit["answered"] == 1 and retransmit["correct_count"] == 1
@@ -176,8 +231,8 @@ def main():
         assert done["status"] == "completed" and done["question"] is None and done["correct_count"] == 2
         assert done["attempt_xp"] == 25
         expected_progress = {"verified_xp":25,"completed_attempts":1,"answered_questions":3,"correct_answers":2}
-        assert request("/api/azs/progress", token) == expected_progress
-        assert request("/api/azs/progress", other) == zero_progress
+        assert xp_metrics(request("/api/azs/progress", token)) == expected_progress
+        assert xp_metrics(request("/api/azs/progress", other)) == zero_progress
         with psycopg.connect(DSN, row_factory=dict_row) as conn:
             require_stage(conn)
             row = conn.execute("""
@@ -207,7 +262,26 @@ def main():
         assert request(exp_path, token)["status"] == "expired"
         request(exp_path + "/answers", token, {"ordinal":1,"answer":valid_answer(exp_key)}, expected=409)
 
-        assert request("/api/azs/progress", token) == expected_progress
+        assert xp_metrics(request("/api/azs/progress", token)) == expected_progress
+        verified = request("/api/azs/progress", token)
+        assert verified["streak_timezone"] == "UTC"
+        assert verified["current_correct_streak"] == 1 and verified["best_correct_streak"] == 1
+        assert verified["current_day_streak"] == 1 and verified["best_day_streak"] == 1
+        assert earned_medals(verified) == {"lessons_1"}
+        seed_achievement_history(second[0])
+        historic = request("/api/azs/progress", other)
+        assert xp_metrics(historic) == {
+            "verified_xp":90,"completed_attempts":4,"answered_questions":8,"correct_answers":7
+        }
+        assert historic["current_correct_streak"] == 1 and historic["best_correct_streak"] == 6
+        assert historic["current_day_streak"] == 1 and historic["best_day_streak"] == 3
+        assert historic["active_days"] == 4 and historic["medals"]["total"] == 15
+        assert earned_medals(historic) == {"lessons_1","correct_streak_5","day_streak_3"}
+        assert historic["medals"]["earned_count"] == 3
+        assert earned_medals(request("/api/azs/progress", other)) == earned_medals(historic)
+        print("VERIFIED_STREAKS_OK")
+        print("MEDALS_OK")
+        print("INCOMPLETE_ATTEMPTS_EXCLUDED")
         print("XP_AWARD_OK")
         print("XP_CONCURRENT_REPLAY_OK")
         print("VERIFIED_PROGRESS_OK")

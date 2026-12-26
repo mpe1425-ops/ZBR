@@ -12,6 +12,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
 from azs_rewards import RewardError, attempt_xp, award_completed_attempt, verified_progress
+from azs_achievements import achievement_progress
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 MAX_TEXT = 500
@@ -76,7 +77,7 @@ async def limits(request: Request, call_next):
 
 
 @contextmanager
-def db():
+def db(read_only=False):
     if os.environ.get("AZS_PRACTICE_ENABLED") != "1":
         raise HTTPException(503, "Practice API is disabled")
     dsn = os.environ.get("AZS_DATABASE_URL")
@@ -86,6 +87,8 @@ def db():
     from psycopg.rows import dict_row
     with psycopg.connect(dsn, connect_timeout=5, row_factory=dict_row) as conn:
         with conn.transaction():
+            if read_only:
+                conn.execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             conn.execute("SET LOCAL lock_timeout = '5s'")
             conn.execute("SET LOCAL statement_timeout = '30s'")
             database = conn.execute("SELECT current_database() AS name").fetchone()["name"]
@@ -333,9 +336,10 @@ def submit_answer(attempt_id: UUID, request: Request, data: dict):
 
 @app.get("/api/azs/progress")
 def progress(request: Request):
-    with db() as conn:
+    with db(read_only=True) as conn:
         login = authenticate(conn, request)
-        return verified_progress(conn, login)
+        verified = verified_progress(conn, login)
+        return {**verified, **achievement_progress(conn, login, verified["completed_attempts"])}
 
 
 @app.get("/health")

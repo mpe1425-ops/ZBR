@@ -10,3 +10,4 @@ web/tests
 !azs_bank_check.py
 !azs_attempts.py
 !azs_rewards.py
+!azs_achievements.py

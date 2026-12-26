@@ -112,3 +112,25 @@ balance, and ensuring all original tables are unchanged. The separate practice
 API remains disabled by default and staging-only. Existing practice feedback
 and legacy answer exposure mean that these verified XP figures are not yet
 appropriate for competitive rankings.
+
+## Phase 5: verified streaks and individual medals
+
+`0005_verified_achievements.sql` adds a partial index for ordered completed
+attempt reads. The read-only progress API reports correct-answer streaks in
+completion order (then attempt ID and question ordinal), learning-day streaks,
+active days, completed lessons today, and the original 15 individual medal
+thresholds from ZBR. Best streaks determine achievement unlocks; unfinished
+attempts do not count. Medals are deterministic projections of verified history,
+not consumable reward records, so reading progress cannot award XP or duplicate
+a medal. Joint medals, streak freezes, coins and milestone reward payouts are
+not part of this phase.
+
+For this staging implementation calendar days are explicitly UTC. Current
+daily streaks remain active through yesterday, as in the original app. The
+production per-user timezone policy must be agreed before enabling the feature
+for players. Legacy achievements remain untouched. Progress reads use one
+repeatable-read, read-only PostgreSQL transaction.
+
+Use `tools/verify_achievements_staging.sh` for fresh restored staging, upgrade
+and backfill tests, API and XP tests, then synthetic historical practice on
+nonconsecutive days and an incomplete attempt to ensure it is not counted.
