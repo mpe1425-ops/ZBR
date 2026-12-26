@@ -23,8 +23,40 @@
       <div class="hero"><div><p class="eyebrow">Карта развития</p><h1>Каждый ответ — шаг вперёд</h1><p class="muted">Освой все 15 вопросов уровня. Ошибки — часть обучения.</p></div><div class="hero-symbol" aria-hidden="true"><i></i><i></i><i></i><b>↑</b></div></div>
       <div id="stats" class="stats" aria-label="Твой прогресс"></div>
       <div id="bank-notice" class="bank-notice" hidden></div>
+      <button id="history-open" class="secondary">Прогресс и разбор ошибок</button>
+      <button id="bank-open" class="secondary" hidden>Банк вопросов</button>
       <div class="map-heading"><h2>Путь обучения</h2><p id="map-count" class="muted"></p></div>
       <div id="levels" class="path" aria-label="Уровни"></div>
+    </section>
+    <section id="history-view" hidden class="card"><button id="history-back" class="quiet">← Карта</button><h1>Мой прогресс</h1><div id="history-list"></div></section>
+    <section id="admin-view" hidden class="card bank-admin">
+      <div class="quiz-top"><button class="quiet" id="admin-back">← Карта</button><button class="quiet" id="bank-refresh">Обновить</button></div>
+      <h1>Банк вопросов</h1><p id="bank-rev" class="muted"></p>
+      <div id="bank-counts" class="stats"></div><p id="bank-status" role="status" class="bank-notice"></p>
+      <button id="bank-sync" class="secondary" hidden>Синхронизировать курс</button>
+      <div id="saved" role="status"></div>
+      <details id="editor"><summary>Редактор вопросов и импорт</summary>
+        <div class="edit-grid">
+          <label>Поиск по тексту и теме<input id="search" type="search"></label>
+          <label>Вопрос<select id="edit-list"></select></label>
+          <label>Раздел<select id="section"></select></label>
+          <button class="secondary" id="new-section">Создать раздел</button>
+          <label>Тип<select id="kind"><option value="single">Один ответ</option><option value="multi">Несколько ответов</option><option value="odd">Лишнее</option><option value="text">Текст</option><option value="gap">Пропуски ___</option><option value="match">Пары</option></select></label>
+          <label>Сложность<select id="edit-level"><option value="1">Лёгкий</option><option value="2">Средний</option><option value="3">Сложный</option></select></label>
+          <label>Тема<input id="topic"></label>
+          <label>Текст вопроса<textarea id="wording"></textarea></label>
+          <label>Варианты или левые части пар, каждый с новой строки<textarea id="variants"></textarea></label>
+          <label><span id="answer-hint"></span><textarea id="solutions"></textarea></label>
+          <label>Пояснение<textarea id="why"></textarea></label>
+          <button class="primary" id="save-question">Сохранить вопрос</button>
+          <button class="quiet" id="archive">Архивировать выбранный вопрос</button>
+          <h2>Импорт в выбранный раздел</h2>
+          <p>Первая таблица Word или активный лист Excel, до 1 МБ. Заголовки столбцов — Вопрос, Вариант 1, Вариант 2, Ответ, Уровень. Номера ответов указывай с единицы, например 1;3.</p>
+          <input type="file" id="document" accept=".docx,.xlsx">
+          <button class="secondary" id="import">Проверить файл и импортировать</button>
+        </div>
+      </details>
+      <div id="bank-questions" class="bank-questions"></div>
     </section>
     <section id="quiz-view" hidden class="quiz card">
       <div class="quiz-top"><button class="quiet" id="back">← Карта</button><span id="level-label" class="eyebrow"></span></div>

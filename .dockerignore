@@ -14,3 +14,5 @@ web/tests
 !azs_levels.py
 !azs_preview
 !azs_preview/**
+!azs_bank_admin.py
+!azs_edit.py

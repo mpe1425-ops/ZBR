@@ -45,6 +45,7 @@ def main():
         content=json.dumps(preview_course(),ensure_ascii=False)
         conn.execute("INSERT INTO zbr_web.zbr_course(id,rev,content) VALUES (1,1,%s)",(content,))
         conn.execute("INSERT INTO zbr_web.profiles(login,salt,digest,progress,rev) VALUES ('preview-only','preview-only','preview-only','{}',0)")
+        conn.execute("INSERT INTO zbr_web.zbr_roles(login,role) VALUES ('preview-only','admin')")
         conn.execute("INSERT INTO zbr_web.sessions(keyhash,login,expires) VALUES (%s,'preview-only',%s)",(hashlib.sha256(token.encode()).hexdigest(),int(time.time())+7200))
     print(token)
 

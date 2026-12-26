@@ -199,3 +199,42 @@ do not publish the preview to the Internet.
 allowlist and the synthetic course. `tools/test_preview_browser.py` is an
 optional Playwright browser regression with intercepted API responses. The
 manual preview run verifies the actual API and PostgreSQL over the SSH tunnel.
+
+## Phase 8: versioned question-bank administration
+
+Migration 0007 adds active/archive flags, active-only ordering constraints and
+primary-section metadata for each immutable question version. Synchronization
+locks the legacy course row and validates the whole incoming snapshot before
+altering anything. Changed questions append a new public version and private
+key, unchanged ones keep their version, and removed questions are archived
+rather than deleted. A concurrent new attempt takes a shared course-row lock
+before checking freshness and selecting active questions. Existing attempts
+continue to use their originally pinned question version and key.
+
+The staging-only admin API permits `editor` and `admin` roles, never students.
+`GET /api/azs/admin/bank` reports source and shadow revisions, active questions,
+counts and deficits. `POST .../sync` requires the currently observed source
+revision. `POST .../difficulty` changes a single difficulty in the legacy
+course and synchronizes its new version in the same transaction. Conflict
+returns 409; no-op changes do not increment the revision. The preview has a
+role-gated bank screen. Full question creation/editing and Word/Excel import
+remain in the old panel; wiring that panel's save/import into the new workflow
+will be a subsequent step, not an automatic production change.
+
+`tools/run_admin_preview_staging.sh` uses `~/azs-phase8-preview-code`, schema-only
+restoration and synthetic content. The new synthetic preview user has an admin
+role. `test_bank_admin_staging.py` tests revision conflicts, archives/reorders,
+old pinned answers, strict quotas and rollback of malformed changes in a
+transaction that is deliberately rolled back. It leaves the synthetic bank
+ready for interactive testing. The script prints the SSH tunnel for port
+18088 and a new expiring key. Do not mix it with the phase 7 tunnel or old key.
+Earlier staging scripts in the repository are for their matching phase commits.
+
+## Combined update from phase 7
+Use tools/run_admin_preview_staging.sh in a fresh azs-bundle-preview-code-XXXXXXXXXXXX
+directory, port 18089, migrations 1–8. The earlier preview commands target older commits.
+Levels 4–1000 are slots in a shared bank. Within each difficulty, questions missed
+on their last encounter are prioritized, then unseen items, then older successes.
+The editor supports text-based questions. Import accepts the simple Word/Excel
+option-table layout with preview and duplicate skipping. Uploaded content and
+progress live only in the temporary preview. Never use it to enter a real course.

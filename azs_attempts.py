@@ -12,6 +12,7 @@ from uuid import UUID, uuid4
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, FileResponse
 
+from azs_bank_admin import BankConflict, BankError, require_editor, synchronize, change_difficulty, bank_report
 from azs_rewards import RewardError, attempt_xp, award_completed_attempt, verified_progress
 from azs_achievements import achievement_progress
 from azs_levels import (QUOTAS, TOTAL, MAX_LEVELS, LevelError, normalize_sections,
@@ -70,7 +71,7 @@ def shuffled_match_options(key: list) -> list:
 async def limits(request: Request, call_next):
     if request.method == "POST":
         size = request.headers.get("content-length", "")
-        if (not size.isdigit() or len(size) > 6 or int(size) > 32000
+        if (not size.isdigit() or len(size) > 7 or int(size) > (1400000 if request.url.path == "/api/azs/admin/edit" else 32000)
                 or "transfer-encoding" in request.headers):
             return JSONResponse({"detail": "Invalid request size"}, status_code=413)
     response = await call_next(request)
@@ -230,10 +231,12 @@ def create_attempt(request: Request, data: dict):
             matching_request(attempt, count, section)
             return public_view(conn, attempt)
 
+        # Prevent source edits/sync between freshness check and selection.
+        conn.execute("SELECT id FROM zbr_web.zbr_course WHERE id=1 FOR SHARE").fetchone()
         if not bank_fresh(conn):
             raise HTTPException(409, "Question bank snapshot is stale")
         if section is not None and not conn.execute(
-            "SELECT 1 FROM zbr_web.azs_sections WHERE id=%s", (section,)
+            "SELECT 1 FROM zbr_web.azs_sections WHERE active AND id=%s", (section,)
         ).fetchone():
             raise HTTPException(404, "Section not found")
         selected = conn.execute("""
@@ -244,7 +247,7 @@ def create_attempt(request: Request, data: dict):
                 (v.question_id,v.version)=(q.id,q.current_version)
             JOIN zbr_web.azs_question_keys k ON
                 (k.question_id,k.version)=(q.id,q.current_version)
-            WHERE (%s::text IS NULL OR EXISTS (
+            WHERE q.active AND (%s::text IS NULL OR EXISTS (
                 SELECT 1 FROM zbr_web.azs_question_sections s WHERE s.question_id=q.id AND s.section_id=%s
             ))
             ORDER BY random() LIMIT %s
@@ -287,6 +290,7 @@ def levels(request: Request):
             "max_levels": MAX_LEVELS, "question_mix": QUOTAS,
             "bank_available": counts_by_difficulty, "bank_fresh": fresh,
             "content_ready": ready, "levels": level_statuses(map_rows(conn, login), ready),
+            "can_manage_bank": require_editor(conn,login),
         }
 
 
@@ -334,11 +338,13 @@ def start_level(number: int, request: Request, data: dict):
             raise HTTPException(404, "Level not found")
         if status["status"] != "available":
             raise HTTPException(409, "Level is locked or disabled")
+        # Prevent source edits/sync between freshness check and selection.
+        conn.execute("SELECT id FROM zbr_web.zbr_course WHERE id=1 FOR SHARE").fetchone()
         if not bank_fresh(conn):
             raise HTTPException(409, "Question bank snapshot is stale")
         if sections:
             known = conn.execute(
-                "SELECT id FROM zbr_web.azs_sections WHERE id=ANY(%s::text[])",
+                "SELECT id FROM zbr_web.azs_sections WHERE active AND id=ANY(%s::text[])",
                 (sections,),
             ).fetchall()
             if len(known) != len(sections):
@@ -348,7 +354,7 @@ def start_level(number: int, request: Request, data: dict):
         if not has_quota(available):
             raise HTTPException(409, shortage)
         try:
-            chosen = select_questions(conn, sections)
+            chosen = select_questions(conn, sections, login)
         except LevelError as exc:
             raise HTTPException(409, shortage) from exc
         attempt_id = uuid4()
@@ -574,3 +580,91 @@ def preview_page():
 @app.get("/azs-preview/{name}")
 def preview_asset(name: str):
     return preview_file(name)
+
+
+def editor_access(conn,request):
+    login=authenticate(conn,request)
+    if not require_editor(conn,login):
+        raise HTTPException(403,"Editor role required")
+
+@app.get("/api/azs/admin/bank")
+def admin_bank(request: Request):
+    with db(read_only=True) as conn:
+        editor_access(conn,request)
+        return bank_report(conn)
+
+@app.post("/api/azs/admin/bank/sync")
+def admin_sync(request: Request, data: dict):
+    if set(data)!={"revision"}:
+        raise HTTPException(400,"Expected revision")
+    with db() as conn:
+        editor_access(conn,request)
+        try:
+            return synchronize(conn,data["revision"])
+        except BankConflict as exc:
+            raise HTTPException(409,str(exc)) from exc
+        except BankError as exc:
+            raise HTTPException(400,str(exc)) from exc
+
+@app.post("/api/azs/admin/bank/difficulty")
+def admin_difficulty(request: Request,data: dict):
+    if set(data)!={"revision","question_id","difficulty"}:
+        raise HTTPException(400,"Invalid difficulty request")
+    with db() as conn:
+        editor_access(conn,request)
+        try:
+            return change_difficulty(conn,data["revision"],data["question_id"],data["difficulty"])
+        except BankConflict as exc:
+            raise HTTPException(409,str(exc)) from exc
+        except BankError as exc:
+            raise HTTPException(400,str(exc)) from exc
+
+
+@app.get("/api/azs/admin/course")
+def editor_course(request: Request):
+    import json
+    with db(read_only=True) as conn:
+        editor_access(conn,request)
+        source=conn.execute("SELECT rev,content FROM zbr_web.zbr_course WHERE id=1").fetchone()
+        return {"revision":source["rev"],"modules":json.loads(source["content"])["modules"]}
+
+
+@app.post("/api/azs/admin/edit")
+def editor_change(request: Request,data: dict):
+    from azs_edit import edit
+    with db() as conn:
+        editor_access(conn,request)
+        try:
+            return edit(conn,data)
+        except BankConflict as exc:
+            raise HTTPException(409,str(exc)) from exc
+        except (BankError,ValueError,TypeError,KeyError) as exc:
+            raise HTTPException(400,str(exc) if isinstance(exc,BankError) else "Проверь поля вопроса") from exc
+
+
+@app.get("/api/azs/history")
+def learner_history(request: Request):
+    with db(read_only=True) as conn:
+        login=authenticate(conn,request)
+        rows=conn.execute("""
+            SELECT l.level_number, count(*) FILTER(WHERE r.is_correct) AS mastered,
+              count(*) FILTER(WHERE r.is_correct AND r.try_number=1) AS first_try,
+              count(*) FILTER(WHERE NOT r.is_correct) AS mistakes, coalesce(x.xp,0) AS xp
+            FROM zbr_web.azs_level_attempts l
+            LEFT JOIN zbr_web.azs_level_responses r ON r.attempt_id=l.attempt_id
+            LEFT JOIN zbr_web.azs_xp_awards x ON x.attempt_id=l.attempt_id
+            WHERE l.login=%s GROUP BY l.level_number,x.xp ORDER BY l.level_number DESC
+        """,(login,)).fetchall()
+        review=conn.execute("""
+            SELECT v.question_text,k.explanation,count(*) AS mistakes
+            FROM zbr_web.azs_level_responses r
+            JOIN zbr_web.azs_level_attempts l ON l.attempt_id=r.attempt_id
+            JOIN zbr_web.azs_xp_awards x ON x.attempt_id=l.attempt_id
+            JOIN zbr_web.azs_attempt_questions aq ON (aq.attempt_id,aq.ordinal)=(r.attempt_id,r.ordinal)
+            JOIN zbr_web.azs_question_versions v ON (v.question_id,v.version)=(aq.question_id,aq.question_version)
+            JOIN zbr_web.azs_question_keys k ON (k.question_id,k.version)=(v.question_id,v.version)
+            WHERE l.login=%s AND NOT r.is_correct
+            GROUP BY v.question_id,v.version,v.question_text,k.explanation
+            ORDER BY count(*) DESC,max(r.answered_at) DESC LIMIT 20
+        """,(login,)).fetchall()
+        return {"levels":rows,"review":review}

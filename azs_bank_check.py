@@ -87,6 +87,41 @@ def require_source(revision: int, content: str, state: tuple | None) -> None:
         raise BankError("Normalized snapshot is stale or missing; legacy course must remain authoritative")
 
 
+def active_rows(conn, revision):
+    """Project only active current versions; preserve all historical records."""
+    actual = {
+        "azs_sections": conn.execute("SELECT id,title,description,symbol,theme,sort_order,legacy_metadata FROM zbr_web.azs_sections WHERE active").fetchall(),
+        "azs_questions": conn.execute("SELECT id,primary_section_id,sort_order,current_version FROM zbr_web.azs_questions WHERE active").fetchall(),
+        "azs_question_versions": conn.execute("""
+            SELECT v.question_id,v.version,v.kind,v.difficulty,v.question_text,v.options,v.topic,v.image,v.pictures,v.source_course_revision,v.source_primary_section_id
+            FROM zbr_web.azs_question_versions v JOIN zbr_web.azs_questions q
+            ON (q.id,q.current_version)=(v.question_id,v.version) WHERE q.active
+        """).fetchall(),
+        "azs_question_keys": conn.execute("""
+            SELECT k.question_id,k.version,k.answer_key,k.explanation,k.legacy_snapshot
+            FROM zbr_web.azs_question_keys k JOIN zbr_web.azs_questions q
+            ON (q.id,q.current_version)=(k.question_id,k.version) WHERE q.active
+        """).fetchall(),
+        "azs_question_sections": conn.execute("""
+            SELECT s.question_id,s.section_id,s.sort_order FROM zbr_web.azs_question_sections s
+            JOIN zbr_web.azs_questions q ON q.id=s.question_id WHERE q.active
+        """).fetchall(),
+    }
+    current = {row[0]: (row[1],row[3]) for row in actual["azs_questions"]}
+    for row in actual["azs_question_versions"]:
+        primary,version = current[row[0]]
+        if row[1]!=version or not 0<=row[9]<=revision or row[10]!=primary:
+            raise BankError("Current version metadata mismatch")
+    for row in actual["azs_question_keys"]:
+        if row[1]!=current[row[0]][1]:
+            raise BankError("Current key version mismatch")
+    # Compare canonical content/ordering, not historical revision numbers.
+    actual["azs_questions"] = [(*r[:3],1) for r in actual["azs_questions"]]
+    actual["azs_question_versions"] = [(r[0],1,*r[2:9],revision) for r in actual["azs_question_versions"]]
+    actual["azs_question_keys"] = [(r[0],1,*r[2:]) for r in actual["azs_question_keys"]]
+    return actual
+
+
 def verify(dsn: str) -> tuple[int, dict[str, int], dict[int, int]]:
     import psycopg
 
@@ -104,7 +139,8 @@ def verify(dsn: str) -> tuple[int, dict[str, int], dict[int, int]]:
             require_source(revision, content, state)
             expected = project_course(json.loads(content), revision)
             # Table/column names are fixed constants, not user input.
-            actual = {
+            versioned = conn.execute("SELECT EXISTS(SELECT 1 FROM information_schema.columns WHERE table_schema='zbr_web' AND table_name='azs_questions' AND column_name='active')").fetchone()[0]
+            actual = active_rows(conn,revision) if versioned else {
                 table: conn.execute(f"SELECT {columns} FROM zbr_web.{table}").fetchall()
                 for table, (columns, _) in TABLES.items()
             }

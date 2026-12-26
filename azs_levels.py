@@ -75,7 +75,7 @@ def availability(conn, sections: list[str]) -> dict[int, int]:
             (v.question_id,v.version)=(q.id,q.current_version)
         JOIN zbr_web.azs_question_keys k ON
             (k.question_id,k.version)=(q.id,q.current_version)
-        WHERE (cardinality(%s::text[])=0 OR EXISTS (
+        WHERE q.active AND (cardinality(%s::text[])=0 OR EXISTS (
             SELECT 1 FROM zbr_web.azs_question_sections s
             WHERE s.question_id=q.id AND s.section_id=ANY(%s::text[])
         ))
@@ -85,7 +85,7 @@ def availability(conn, sections: list[str]) -> dict[int, int]:
     return {difficulty: counts.get(difficulty, 0) for difficulty in QUOTAS}
 
 
-def select_questions(conn, sections: list[str]) -> list[dict]:
+def select_questions(conn, sections: list[str], login: str) -> list[dict]:
     picked = []
     for difficulty, needed in QUOTAS.items():
         picked.extend(conn.execute("""
@@ -96,12 +96,21 @@ def select_questions(conn, sections: list[str]) -> list[dict]:
                 (v.question_id,v.version)=(q.id,q.current_version)
             JOIN zbr_web.azs_question_keys k ON
                 (k.question_id,k.version)=(q.id,q.current_version)
-            WHERE v.difficulty=%s AND (cardinality(%s::text[])=0 OR EXISTS (
+            LEFT JOIN LATERAL (
+                SELECT bool_or(NOT r.is_correct) AS missed, max(r.answered_at) AS last_seen
+                FROM zbr_web.azs_attempt_questions aq
+                JOIN zbr_web.azs_level_attempts l ON l.attempt_id=aq.attempt_id
+                JOIN zbr_web.azs_level_responses r ON (r.attempt_id,r.ordinal)=(aq.attempt_id,aq.ordinal)
+                WHERE l.login=%s AND (aq.question_id,aq.question_version)=(q.id,q.current_version)
+                GROUP BY l.level_number ORDER BY l.level_number DESC LIMIT 1
+            ) history ON true
+            WHERE q.active AND v.difficulty=%s AND (cardinality(%s::text[])=0 OR EXISTS (
                 SELECT 1 FROM zbr_web.azs_question_sections s
                 WHERE s.question_id=q.id AND s.section_id=ANY(%s::text[])
             ))
-            ORDER BY random() LIMIT %s
-        """, (difficulty, sections, sections, needed)).fetchall())
+            ORDER BY CASE WHEN history.missed THEN 0 WHEN history.last_seen IS NULL THEN 1 ELSE 2 END,
+                     history.last_seen ASC NULLS FIRST, random() LIMIT %s
+        """, (login, difficulty, sections, sections, needed)).fetchall())
     return finalize_selection(picked)
 
 
