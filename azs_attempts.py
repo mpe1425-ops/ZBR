@@ -13,6 +13,8 @@ from fastapi.responses import JSONResponse
 
 from azs_rewards import RewardError, attempt_xp, award_completed_attempt, verified_progress
 from azs_achievements import achievement_progress
+from azs_levels import (QUOTAS, TOTAL, MAX_LEVELS, LevelError, normalize_sections,
+                        has_quota, availability, select_questions, level_statuses, map_rows)
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 MAX_TEXT = 500
@@ -145,10 +147,16 @@ def public_view(conn, attempt):
     except RewardError as exc:
         raise HTTPException(409, str(exc)) from exc
     payload = {
-        "attempt_id": str(attempt_id), "status": status, "mode": "practice",
+        "attempt_id": str(attempt_id), "status": status, "mode": attempt["mode"],
         "total": attempt["total_questions"], "answered": answered,
         "correct_count": correct, "attempt_xp": earned_xp, "question": None,
     }
+    if attempt["mode"] == "level":
+        link = conn.execute(
+            "SELECT level_number,section_ids FROM zbr_web.azs_level_attempts WHERE attempt_id=%s",
+            (attempt_id,),
+        ).fetchone()
+        payload["level"] = {**link, "required_correct": TOTAL, "passed": status == "completed"}
     if status != "active":
         return payload
     question = conn.execute("""
@@ -168,6 +176,11 @@ def public_view(conn, attempt):
         WHERE attempt_id=%s AND ordinal=%s
     """, (attempt_id, question["ordinal"]))
     payload["question"] = question
+    if attempt["mode"] == "level":
+        payload["try_number"] = conn.execute("""
+            SELECT COALESCE(MAX(try_number),0)+1 AS next_try FROM zbr_web.azs_level_responses
+            WHERE attempt_id=%s AND ordinal=%s
+        """, (attempt_id, question["ordinal"])).fetchone()["next_try"]
     return payload
 
 
@@ -188,8 +201,18 @@ def parse_create(data):
 
 
 def matching_request(attempt, count, section):
-    if attempt["requested_count"] != count or attempt["section_id"] != section:
+    if attempt["mode"] != "practice" or attempt["requested_count"] != count or attempt["section_id"] != section:
         raise HTTPException(409, "request_id is already used with different parameters")
+
+
+def bank_fresh(conn):
+    return conn.execute("""
+        SELECT EXISTS(
+            SELECT 1 FROM zbr_web.zbr_course c CROSS JOIN zbr_web.azs_bank_state b
+            WHERE c.id=1 AND b.id=1 AND c.rev=b.source_course_revision
+              AND encode(sha256(convert_to(c.content,'UTF8')),'hex')=b.source_sha256
+        ) AS fresh
+    """).fetchone()["fresh"]
 
 
 @app.post("/api/azs/attempts")
@@ -206,14 +229,7 @@ def create_attempt(request: Request, data: dict):
             matching_request(attempt, count, section)
             return public_view(conn, attempt)
 
-        fresh = conn.execute("""
-            SELECT EXISTS(
-                SELECT 1 FROM zbr_web.zbr_course c CROSS JOIN zbr_web.azs_bank_state b
-                WHERE c.id=1 AND b.id=1 AND c.rev=b.source_course_revision
-                  AND encode(sha256(convert_to(c.content,'UTF8')),'hex')=b.source_sha256
-            ) AS fresh
-        """).fetchone()["fresh"]
-        if not fresh:
+        if not bank_fresh(conn):
             raise HTTPException(409, "Question bank snapshot is stale")
         if section is not None and not conn.execute(
             "SELECT 1 FROM zbr_web.azs_sections WHERE id=%s", (section,)
@@ -259,6 +275,108 @@ def create_attempt(request: Request, data: dict):
         return public_view(conn, lock_attempt(conn, login, attempt_id))
 
 
+@app.get("/api/azs/levels")
+def levels(request: Request):
+    with db(read_only=True) as conn:
+        login = authenticate(conn, request)
+        counts_by_difficulty = availability(conn, [])
+        fresh = bank_fresh(conn)
+        ready = fresh and has_quota(counts_by_difficulty)
+        return {
+            "max_levels": MAX_LEVELS, "question_mix": QUOTAS,
+            "bank_available": counts_by_difficulty, "bank_fresh": fresh,
+            "content_ready": ready, "levels": level_statuses(map_rows(conn, login), ready),
+        }
+
+
+def existing_level_view(conn, login, attempt_id, number, sections):
+    attempt = lock_attempt(conn, login, attempt_id)
+    if attempt["mode"] != "level":
+        raise HTTPException(409, "request_id is already used")
+    link = conn.execute(
+        "SELECT level_number,section_ids FROM zbr_web.azs_level_attempts WHERE attempt_id=%s",
+        (attempt_id,),
+    ).fetchone()
+    if not link or link["level_number"] != number or link["section_ids"] != sections:
+        raise HTTPException(409, "A different level or section filter is already recorded; resume the existing attempt")
+    return public_view(conn, attempt)
+
+
+@app.post("/api/azs/levels/{number}/attempts")
+def start_level(number: int, request: Request, data: dict):
+    from psycopg.types.json import Jsonb
+    if not 1 <= number <= MAX_LEVELS or set(data) - {"request_id", "section_ids"}:
+        raise HTTPException(400, "Invalid level request")
+    try:
+        request_id = UUID(data["request_id"])
+        sections = normalize_sections(data.get("section_ids"))
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise HTTPException(400, "Invalid request UUID or section filter") from exc
+    with db() as conn:
+        login = authenticate(conn, request)
+        # Serialize starts of mastery levels for the same learner.
+        conn.execute("SELECT login FROM zbr_web.profiles WHERE login=%s FOR UPDATE", (login,))
+        existing = conn.execute(
+            "SELECT id FROM zbr_web.azs_quiz_attempts WHERE login=%s AND request_id=%s",
+            (login, request_id),
+        ).fetchone()
+        if existing:
+            return existing_level_view(conn, login, existing["id"], number, sections)
+        existing = conn.execute("""
+            SELECT attempt_id FROM zbr_web.azs_level_attempts WHERE login=%s AND level_number=%s
+        """, (login, number)).fetchone()
+        if existing:
+            return existing_level_view(conn, login, existing["attempt_id"], number, sections)
+        status = next((row for row in level_statuses(map_rows(conn, login), True)
+                       if row["level_number"] == number), None)
+        if not status:
+            raise HTTPException(404, "Level not found")
+        if status["status"] != "available":
+            raise HTTPException(409, "Level is locked or disabled")
+        if not bank_fresh(conn):
+            raise HTTPException(409, "Question bank snapshot is stale")
+        if sections:
+            known = conn.execute(
+                "SELECT id FROM zbr_web.azs_sections WHERE id=ANY(%s::text[])",
+                (sections,),
+            ).fetchall()
+            if len(known) != len(sections):
+                raise HTTPException(404, "Unknown section")
+        available = availability(conn, sections)
+        shortage = {"code": "INSUFFICIENT_QUESTIONS", "required": QUOTAS, "available": available}
+        if not has_quota(available):
+            raise HTTPException(409, shortage)
+        try:
+            chosen = select_questions(conn, sections)
+        except LevelError as exc:
+            raise HTTPException(409, shortage) from exc
+        attempt_id = uuid4()
+        inserted = conn.execute("""
+            INSERT INTO zbr_web.azs_quiz_attempts
+                (id,login,request_id,mode,section_id,requested_count,total_questions,expires_at)
+            VALUES (%s,%s,%s,'level',NULL,15,15,NULL)
+            ON CONFLICT(login,request_id) DO NOTHING RETURNING id
+        """, (attempt_id, login, request_id)).fetchone()
+        if not inserted:
+            existing = conn.execute(
+                "SELECT id FROM zbr_web.azs_quiz_attempts WHERE login=%s AND request_id=%s",
+                (login, request_id),
+            ).fetchone()
+            return existing_level_view(conn, login, existing["id"], number, sections)
+        conn.execute("""
+            INSERT INTO zbr_web.azs_level_attempts(attempt_id,login,level_number,section_ids)
+            VALUES (%s,%s,%s,%s)
+        """, (attempt_id, login, number, Jsonb(sections)))
+        for ordinal, question in enumerate(chosen,1):
+            match_options = shuffled_match_options(question["match_key"]) if question["kind"] == "match" else []
+            conn.execute("""
+                INSERT INTO zbr_web.azs_attempt_questions
+                    (attempt_id,ordinal,question_id,question_version,match_options)
+                VALUES (%s,%s,%s,%s,%s)
+            """, (attempt_id, ordinal, question["id"], question["current_version"], Jsonb(match_options)))
+        return public_view(conn, lock_attempt(conn, login, attempt_id))
+
+
 @app.get("/api/azs/attempts/{attempt_id}")
 def resume_attempt(attempt_id: UUID, request: Request):
     with db() as conn:
@@ -268,11 +386,13 @@ def resume_attempt(attempt_id: UUID, request: Request):
 @app.post("/api/azs/attempts/{attempt_id}/answers")
 def submit_answer(attempt_id: UUID, request: Request, data: dict):
     from psycopg.types.json import Jsonb
-    if set(data) != {"ordinal", "answer"} or type(data["ordinal"]) is not int or not 1 <= data["ordinal"] <= 15:
-        raise HTTPException(400, "Expected ordinal and answer")
-    ordinal, supplied = data["ordinal"], data["answer"]
     with db() as conn:
         attempt = lock_attempt(conn, authenticate(conn, request), attempt_id)
+        if attempt["mode"] == "level":
+            return submit_level_answer(conn, attempt, data)
+        if set(data) != {"ordinal", "answer"} or type(data["ordinal"]) is not int or not 1 <= data["ordinal"] <= 15:
+            raise HTTPException(400, "Expected ordinal and answer")
+        ordinal, supplied = data["ordinal"], data["answer"]
         question = conn.execute("""
             SELECT aq.presented_at, aq.match_options, v.kind, v.options, k.answer_key, k.explanation
             FROM zbr_web.azs_attempt_questions aq
@@ -332,6 +452,89 @@ def submit_answer(attempt_id: UUID, request: Request, data: dict):
             "attempt_xp": earned_xp, "awarded_now": awarded_now,
             "correct_answer": question["answer_key"], "explanation": question["explanation"],
         }
+
+
+def submit_level_answer(conn, attempt, data):
+    from psycopg.types.json import Jsonb
+    if (set(data) != {"ordinal", "answer", "submission_id"}
+            or type(data["ordinal"]) is not int or not 1 <= data["ordinal"] <= TOTAL):
+        raise HTTPException(400, "Expected ordinal, submission_id and answer")
+    try:
+        submission_id = UUID(data["submission_id"])
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise HTTPException(400, "submission_id must be a UUID") from exc
+    attempt_id, ordinal, supplied = attempt["id"], data["ordinal"], data["answer"]
+    old = conn.execute("""
+        SELECT ordinal,try_number,submitted,is_correct,elapsed_ms
+        FROM zbr_web.azs_level_responses WHERE attempt_id=%s AND submission_id=%s
+    """, (attempt_id, submission_id)).fetchone()
+    mastered, _ = counts(conn, attempt_id)
+    if old and (old["ordinal"] != ordinal or old["submitted"] != supplied):
+        raise HTTPException(409, "submission_id is already used")
+    if not old and (attempt_status(attempt) != "active" or ordinal != mastered+1):
+        raise HTTPException(409, "Question is not currently answerable")
+    question = conn.execute("""
+        SELECT aq.presented_at, aq.match_options, v.kind, v.options, k.answer_key, k.explanation
+        FROM zbr_web.azs_attempt_questions aq
+        JOIN zbr_web.azs_question_versions v ON
+            (v.question_id,v.version)=(aq.question_id,aq.question_version)
+        JOIN zbr_web.azs_question_keys k ON
+            (k.question_id,k.version)=(aq.question_id,aq.question_version)
+        WHERE aq.attempt_id=%s AND aq.ordinal=%s
+    """, (attempt_id, ordinal)).fetchone()
+    if not question or not question["presented_at"]:
+        raise HTTPException(409, "Question has not been presented")
+    try:
+        correct = check_answer(question["kind"],question["options"],question["answer_key"],supplied,question["match_options"])
+    except InvalidAnswer as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+    if old:
+        # A retry with the same submission ID changes no history or score.
+        correct, try_number, elapsed = old["is_correct"], old["try_number"], old["elapsed_ms"]
+    else:
+        timing = conn.execute("""
+            SELECT COALESCE(MAX(try_number),0)+1 AS next_try,
+                   COALESCE(MAX(answered_at),%s::timestamptz) AS started
+            FROM zbr_web.azs_level_responses WHERE attempt_id=%s AND ordinal=%s
+        """, (question["presented_at"], attempt_id, ordinal)).fetchone()
+        try_number = timing["next_try"]
+        elapsed = conn.execute("""
+            INSERT INTO zbr_web.azs_level_responses
+                (attempt_id,ordinal,try_number,submission_id,submitted,is_correct,elapsed_ms)
+            VALUES (%s,%s,%s,%s,%s,%s,GREATEST(0,FLOOR(EXTRACT(EPOCH FROM
+                  (CURRENT_TIMESTAMP - %s::timestamptz))*1000))::bigint)
+            RETURNING elapsed_ms
+        """, (attempt_id,ordinal,try_number,submission_id,Jsonb(supplied),correct,timing["started"])).fetchone()["elapsed_ms"]
+        if correct:
+            conn.execute("""
+                INSERT INTO zbr_web.azs_answer_attempts(attempt_id,ordinal,submitted,is_correct,elapsed_ms)
+                VALUES (%s,%s,%s,true,GREATEST(0,FLOOR(EXTRACT(EPOCH FROM
+                      (CURRENT_TIMESTAMP - %s::timestamptz))*1000))::bigint)
+            """, (attempt_id,ordinal,Jsonb(supplied),question["presented_at"]))
+            if ordinal == TOTAL:
+                conn.execute("UPDATE zbr_web.azs_quiz_attempts SET completed_at=CURRENT_TIMESTAMP WHERE id=%s", (attempt_id,))
+    mastered, _ = counts(conn,attempt_id)
+    completed = mastered == TOTAL
+    earned_xp, awarded_now = 0, False
+    if completed:
+        try:
+            earned_xp, awarded_now = award_completed_attempt(conn,attempt_id)
+        except RewardError as exc:
+            raise HTTPException(409, str(exc)) from exc
+    response = {
+        "attempt_id": str(attempt_id), "ordinal": ordinal, "try_number":try_number,
+        "correct":correct, "repeat": not correct and not completed and ordinal==mastered+1,
+        "elapsed_ms":elapsed, "mastered":mastered, "total":TOTAL,
+        "completed":completed, "passed":completed, "replayed":bool(old),
+        "attempt_xp":earned_xp,"awarded_now":awarded_now,
+    }
+    # Wrong submissions do not expose the solution. A new UUID is required
+    # to deliberately submit another answer to the same question.
+    if correct:
+        response["correct_answer"] = question["answer_key"]
+        response["explanation"] = question["explanation"]
+    return response
 
 
 @app.get("/api/azs/progress")

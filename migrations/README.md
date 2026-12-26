@@ -134,3 +134,39 @@ repeatable-read, read-only PostgreSQL transaction.
 Use `tools/verify_achievements_staging.sh` for fresh restored staging, upgrade
 and backfill tests, API and XP tests, then synthetic historical practice on
 nonconsecutive days and an incomplete attempt to ensure it is not counted.
+
+## Phase 6: mastery levels (15/15)
+
+`0006_mastery_levels.sql` creates a level catalog, one resumable mastery
+attempt per learner/level, and a separate history of every level submission.
+Three generic level shells are seeded for staging; the data model supports
+level numbers up to 1000. These are not a published curriculum.
+
+`GET /api/azs/levels` reports progression and content availability.
+`POST /api/azs/levels/{number}/attempts` accepts a request UUID and optional
+nonempty list of section IDs; omitted means all sections. An exact balanced
+selection of 10 easy, 3 medium and 2 difficult questions is shuffled, with no
+duplicates. Shortage returns a clear error; no lower-difficulty substitution
+is performed. A locked level cannot start.
+
+The learner must master 15/15; after a wrong answer that same question remains
+current, no solution is disclosed, and a new submission UUID is required to
+try again. Repeating the same submission UUID is idempotent. Only a correct
+response inserts the canonical mastered-answer row. The next level opens only
+after all 15 have been mastered. Level attempts do not have a countdown and
+can be resumed; a learner gets one attempt per level (no reset/reward farming).
+Practice attempts and their 24-hour limit are unchanged.
+
+Every wrong and correct level submission is retained. The final score is
+15/15 and the existing formula grants 155 XP once for the completed level.
+Repeated wrong answers do not grant XP. First-try success and all responses
+are reported separately; mistakes break the correct-answer streak in
+completed levels. No production deployment or competitive mode is enabled.
+
+The existing verified production snapshot has 36 easy questions and no other
+difficulties. tools/verify_levels_staging.sh tests the expected shortage,
+then adds five artificial shadow-bank questions to the isolated database
+(3 medium, 2 difficult) for the full integration test, removes only those
+fixtures and synthetic users, and checks that legacy data and the normalized
+bank are unchanged. Real curriculum content and editor synchronization remain
+necessary before using the map with players.

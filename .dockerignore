@@ -11,3 +11,4 @@ web/tests
 !azs_attempts.py
 !azs_rewards.py
 !azs_achievements.py
+!azs_levels.py

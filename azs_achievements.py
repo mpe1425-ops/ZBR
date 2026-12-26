@@ -46,16 +46,26 @@ def achievement_progress(conn, login, completed_attempts: int) -> dict:
     # Completion order and ordinal provide a deterministic order across attempts.
     # An uncompleted or unawarded attempt cannot enter this history.
     streak = conn.execute("""
-        WITH runs AS (
-            SELECT r.is_correct,
-                   sum(CASE WHEN r.is_correct THEN 0 ELSE 1 END) OVER (
-                       ORDER BY a.completed_at, a.id, r.ordinal
-                       ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-                   ) AS run_id
+        WITH responses AS (
+            SELECT a.completed_at,a.id,r.ordinal,1 AS try_number,r.is_correct
             FROM zbr_web.azs_answer_attempts r
             JOIN zbr_web.azs_quiz_attempts a ON a.id=r.attempt_id
             JOIN zbr_web.azs_xp_awards x ON x.attempt_id=a.id
-            WHERE a.login=%s AND a.completed_at IS NOT NULL
+            WHERE a.login=%s AND a.mode='practice' AND a.completed_at IS NOT NULL
+            UNION ALL
+            SELECT a.completed_at,a.id,r.ordinal,r.try_number,r.is_correct
+            FROM zbr_web.azs_level_responses r
+            JOIN zbr_web.azs_quiz_attempts a ON a.id=r.attempt_id
+            JOIN zbr_web.azs_xp_awards x ON x.attempt_id=a.id
+            WHERE a.login=%s AND a.mode='level' AND a.completed_at IS NOT NULL
+        ),
+        runs AS (
+            SELECT is_correct,
+                   sum(CASE WHEN is_correct THEN 0 ELSE 1 END) OVER (
+                       ORDER BY completed_at,id,ordinal,try_number
+                       ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
+                   ) AS run_id
+            FROM responses
         ),
         grouped AS (
             SELECT run_id, count(*) FILTER (WHERE is_correct) AS streak
@@ -63,9 +73,13 @@ def achievement_progress(conn, login, completed_attempts: int) -> dict:
         )
         SELECT COALESCE((SELECT streak FROM grouped ORDER BY run_id DESC LIMIT 1),0)
                    AS current_correct_streak,
-               COALESCE(MAX(streak),0) AS best_correct_streak
+               COALESCE(MAX(streak),0) AS best_correct_streak,
+               (SELECT count(*) FROM responses) AS total_submissions,
+               (SELECT count(*) FROM responses WHERE is_correct) AS correct_submissions,
+               (SELECT count(*) FROM responses WHERE is_correct AND try_number=1)
+                   AS first_try_correct_questions
         FROM grouped
-    """, (login,)).fetchone()
+    """, (login,login)).fetchone()
 
     today = conn.execute(
         "SELECT (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::date AS today"
